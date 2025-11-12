@@ -1,0 +1,89 @@
+package org.example.service;
+
+import org.example.model.FileMeta;
+import org.example.model.ShareToken;
+import org.example.repo.FileMetaRepository;
+import org.example.repo.ShareTokenRepository;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+
+import jakarta.annotation.PostConstruct;
+import java.io.IOException;
+import java.nio.file.*;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Service
+public class FileService {
+
+    private final Path storageLocation;
+    private final FileMetaRepository fileMetaRepo;
+    private final ShareTokenRepository shareTokenRepo;
+
+    public FileService(@Value("${file.storage.location}") String storage, FileMetaRepository fmr, ShareTokenRepository str) {
+        this.storageLocation = Paths.get(storage).toAbsolutePath().normalize();
+        this.fileMetaRepo = fmr;
+        this.shareTokenRepo = str;
+    }
+
+    @PostConstruct
+    public void init() throws IOException {
+        Files.createDirectories(storageLocation);
+    }
+
+    public FileMeta store(MultipartFile file) throws IOException {
+        String original = file.getOriginalFilename();
+        String ext = "";
+        if (original != null && original.contains(".")) {
+            ext = original.substring(original.lastIndexOf("."));
+        }
+        String stored = UUID.randomUUID().toString() + ext;
+        Path target = storageLocation.resolve(stored);
+        Files.copy(file.getInputStream(), target, StandardCopyOption.REPLACE_EXISTING);
+        FileMeta meta = FileMeta.builder()
+                .originalFilename(original)
+                .storedFilename(stored)
+                .contentType(file.getContentType())
+                .size(file.getSize())
+                .uploadedAt(Instant.now())
+                .build();
+        return fileMetaRepo.save(meta);
+    }
+
+    public List<FileMeta> listAll() {
+        return fileMetaRepo.findAll();
+    }
+
+    public Optional<FileMeta> getMeta(Long id) {
+        return fileMetaRepo.findById(id);
+    }
+
+    public Path loadFileAsPath(String storedFilename) {
+        return storageLocation.resolve(storedFilename).normalize();
+    }
+
+    public void delete(Long id) throws IOException {
+        FileMeta meta = fileMetaRepo.findById(id).orElseThrow();
+        Files.deleteIfExists(loadFileAsPath(meta.getStoredFilename()));
+        fileMetaRepo.deleteById(id);
+    }
+
+    public ShareToken createShareToken(Long fileId, long expiresInMinutes) {
+        FileMeta meta = fileMetaRepo.findById(fileId).orElseThrow();
+        String token = UUID.randomUUID().toString();
+        ShareToken st = ShareToken.builder()
+                .token(token)
+                .fileMeta(meta)
+                .expiresAt(Instant.now().plusSeconds(expiresInMinutes * 60))
+                .build();
+        return shareTokenRepo.save(st);
+    }
+
+    public Optional<ShareToken> getShareToken(String token) {
+        return shareTokenRepo.findByToken(token)
+                .filter(t -> t.getExpiresAt().isAfter(Instant.now()));
+    }
+}
