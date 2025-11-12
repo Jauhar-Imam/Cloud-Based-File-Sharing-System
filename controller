@@ -1,0 +1,68 @@
+package org.example.controller;
+
+import org.example.model.FileMeta;
+import org.example.model.ShareToken;
+import org.example.service.FileService;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.PathResource;
+import org.springframework.http.*;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/files")
+public class FileController {
+
+    private final FileService svc;
+
+    public FileController(FileService svc) {
+        this.svc = svc;
+    }
+
+    @PostMapping
+    public ResponseEntity<FileMeta> upload(@RequestParam("file") MultipartFile file) throws IOException {
+        FileMeta meta = svc.store(file);
+        return ResponseEntity.status(HttpStatus.CREATED).body(meta);
+    }
+
+    @GetMapping
+    public List<FileMeta> list() {
+        return svc.listAll();
+    }
+
+    @GetMapping("/{id}")
+    public ResponseEntity<FileMeta> getMeta(@PathVariable Long id) {
+        return svc.getMeta(id).map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @GetMapping("/{id}/download")
+    public ResponseEntity<Resource> download(@PathVariable Long id) throws IOException {
+        FileMeta meta = svc.getMeta(id).orElseThrow();
+        Path path = svc.loadFileAsPath(meta.getStoredFilename());
+        Resource res = new PathResource(path);
+        if (!res.exists()) return ResponseEntity.notFound().build();
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(meta.getContentType() == null ? "application/octet-stream" : meta.getContentType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + meta.getOriginalFilename() + "\"")
+                .body(res);
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> delete(@PathVariable Long id) throws IOException {
+        svc.delete(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/share")
+    public ResponseEntity<Map<String, Object>> share(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        long mins = body.getOrDefault("expiresInMinutes", 60) instanceof Number ?
+                ((Number)body.getOrDefault("expiresInMinutes",60)).longValue() : 60;
+        ShareToken st = svc.createShareToken(id, mins);
+        return ResponseEntity.ok(Map.of("token", st.getToken(), "expiresAt", st.getExpiresAt()));
+    }
+}
